@@ -3249,6 +3249,79 @@ class TailInputTest < Test::Unit::TestCase
         },
       )
     end
+
+    def test_update_watcher_continues_when_inode_in_pos_file_is_zero
+      config = config_element(
+        "ROOT",
+        "",
+        {
+          "path" => "#{@tmp_dir}/tail.txt*",
+          "pos_file" => "#{@tmp_dir}/tail.pos",
+          "tag" => "t1",
+          "format" => "none",
+          "read_from_head" => "true",
+          "follow_inodes" => "true",
+          # Ensure refresh watchers won't be invoked automatically.
+          "refresh_interval" => "1h",
+          # Simplify rotation handling for the test.
+          "rotate_wait" => "1s",
+          # stat_watcher may call TailWatcher#on_notify faster than the test scenario expects.
+          "enable_stat_watcher" => "false",
+        }
+      )
+      d = create_driver(config, false)
+
+      tail_watchers = []
+      stub.proxy(d.instance).setup_watcher do |tw|
+        tail_watchers.append(tw)
+        tw
+      end
+
+      path = "#{@tmp_dir}/tail.txt"
+      Fluent::FileWrapper.open(path, "wb") {|f| f.puts "file1 log1"}
+
+      d.run(expect_records: 3, timeout: 15) do
+        wait_count = 0
+        until d.events.length >= 1 || wait_count >= 50
+          sleep 0.1
+          wait_count += 1
+        end
+        assert_operator d.events.length, :>=, 1, "Expected to read the initial log line"
+
+        wait_count = 0
+        until tail_watchers.first || wait_count >= 50
+          sleep 0.1
+          wait_count += 1
+        end
+        old_tail_watcher = tail_watchers.first
+        assert_not_nil old_tail_watcher, "TailWatcher should be initialized"
+
+        old_pe = old_tail_watcher.instance_variable_get(:@pe)
+        pf = d.instance.instance_variable_get(:@pf)
+        old_target_info = Fluent::Plugin::TailInput::TargetInfo.new(path, old_tail_watcher.ino)
+        old_position_entry = pf[old_target_info]
+        assert_equal old_tail_watcher.ino, old_position_entry.read_inode
+
+        FileUtils.move(path, "#{path}1")
+
+        old_position_entry.update(0, old_position_entry.read_pos)
+        assert_equal 0, old_position_entry.read_inode
+
+        Fluent::FileWrapper.open(path, "wb") {|f| f.puts "file2 log1"}
+        new_inode = Fluent::FileWrapper.stat(path).ino
+
+        d.instance.update_watcher(old_tail_watcher, old_pe, new_inode)
+
+        Fluent::FileWrapper.open(path, "ab") {|f| f.puts "file2 log2"}
+        sleep 1
+      end
+
+      record_values = d.events.collect { |event| event[2]["message"] }
+      assert_equal(["file1 log1", "file2 log1", "file2 log2"], record_values)
+
+      logs = d.instance.log.out.logs.join
+      assert_not_match(/Skip update_watcher because watcher has been already updated by other inotify event/, logs)
+    end
   end
 
   sub_test_case "Update watchers for rotation without follow_inodes" do
