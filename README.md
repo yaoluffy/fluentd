@@ -49,6 +49,12 @@ You can run specified test via `TEST` environment variable:
     $ bundle exec rake test TEST=test/test_specified_path.rb
     $ bundle exec rake test TEST=test/test_*.rb
 
+## FAQ
+
+### Does Fluentd's Ruby code need to be compiled?
+
+No. Fluentd is written in Ruby, which is interpreted by the Ruby virtual machine. Ruby source files are executed directly without a separate compilation step, aside from the VM's own runtime bytecode handling. If you deploy custom changes (for example, to `lib/fluent/plugin`), you can restart the service and the new Ruby code will be picked up immediately.
+
 ## More Information
 
 - Website: https://www.fluentd.org/
